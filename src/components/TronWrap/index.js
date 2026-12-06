@@ -6,9 +6,12 @@ const constants = require('./constants');
 const ConsoleLogger = require('../ConsoleLogger');
 const { TronWebProxy } = require('./TronWebProxy');
 const { EthersSignerProxy } = require('./EthersProxy');
+const pq = require('./pq');
 
 let instance;
 let privateKeyByAccount = {};
+// Post-quantum keys by address; such accounts have no ECDSA private key.
+const pqKeyByAccount = {};
 let ethersWallets = {};
 
 function filterMatchFunction(method, abi) {
@@ -113,10 +116,14 @@ function init(options, extraOptions = {}) {
       );
     }
 
-    if (!(options.privateKey || options.mnemonic)) {
+    if (!(options.privateKey || options.mnemonic || options.pqKey)) {
       throw new Error(
-        `It was not possible to instantiate ${clientName}. The configuration key \`privateKey\` or \`mnemonic\` is missing in your "${configFile}".`
+        `It was not possible to instantiate ${clientName}. The configuration key \`privateKey\`, \`mnemonic\` or \`pqKey\` is missing in your "${configFile}".`
       );
+    }
+
+    if (options.pqKey && extraOptions.evm) {
+      throw new Error(`\`pqKey\` signs TRON transactions only; it cannot be used in your "${configFile}".`);
     }
 
     if (!(options.fullHost || (options.fullNode && options.solidityNode && options.eventServer))) {
@@ -144,12 +151,15 @@ function init(options, extraOptions = {}) {
     return privateKey.replace(/^0x/, '');
   };
 
+  const pqKey = options.pqKey ? pq.parsePqKey(options.pqKey) : undefined;
+
   const tronWrap = new TronWebProxy(
     options.fullNode || options.fullHost,
     options.solidityNode || options.fullHost,
     options.eventServer || options.fullHost,
-    getPrivateKey()
+    pqKey ? undefined : getPrivateKey()
   );
+  if (pqKey) tronWrap.setAddress(pqKey.address);
 
   tronWrap.EventList = [];
   tronWrap.filterMatchFunction = filterMatchFunction;
@@ -181,7 +191,18 @@ function init(options, extraOptions = {}) {
 
   const defaultAddress = tronWrap.defaultAddress.base58;
   tronWrap._accounts = [defaultAddress];
-  privateKeyByAccount[defaultAddress] = getPrivateKey();
+  if (pqKey) pqKeyByAccount[defaultAddress] = pqKey;
+  else privateKeyByAccount[defaultAddress] = getPrivateKey();
+
+  // Checked once per scheme: a node rejects a PQ witness unless the scheme's chain parameter is 1.
+  const pqSchemesChecked = new Set();
+  tronWrap._signPq = async function (transaction, key) {
+    if (!pqSchemesChecked.has(key.scheme)) {
+      await pq.assertSchemeEnabled(tronWrap, key.scheme);
+      pqSchemesChecked.add(key.scheme);
+    }
+    return pq.signTransaction(transaction, key);
+  };
 
   tronWrap._findMethodAbi = function (methodName, abi) {
     let funAbi = {};
@@ -228,7 +249,8 @@ function init(options, extraOptions = {}) {
         return cb();
       }
 
-      if (!isLocalNode(self.networkConfig.fullNode)) {
+      // A local node's own accounts would replace the configured post-quantum account.
+      if (!isLocalNode(self.networkConfig.fullNode) || pqKey) {
         self._accountsRequested = true;
         return cb();
       }
@@ -323,6 +345,8 @@ function init(options, extraOptions = {}) {
         dlog('Unlocked account', { address });
         signedTransaction = transaction;
         transaction.signature = [];
+      } else if (pqKeyByAccount[address]) {
+        signedTransaction = await tronWrap._signPq(transaction, pqKeyByAccount[address]);
       } else {
         const privateKey = privateKeyByAccount[address];
         if (!privateKey) {
@@ -429,8 +453,9 @@ function init(options, extraOptions = {}) {
         txOptions.methodArgs.feeLimit = this.networkConfig.feeLimit;
       }
 
-      if (callSend === 'send' && tronWrap._treUnlockedAccounts[address]) {
-        dlog('Unlocked account', { address });
+      const pqKeyForSend = callSend === 'send' && address ? pqKeyByAccount[address] : undefined;
+      if (callSend === 'send' && (tronWrap._treUnlockedAccounts[address] || pqKeyForSend)) {
+        dlog(pqKeyForSend ? 'Post-quantum account' : 'Unlocked account', { address });
 
         const { abi, functionSelector, defaultOptions } = myContract.methodInstances[txOptions.methodName];
         const rawParameter = this.utils.abi.encodeParamsV2ByABI(abi, txOptions.args);
@@ -454,8 +479,10 @@ function init(options, extraOptions = {}) {
         if (!transaction.result || !transaction.result.result) {
           throw 'Unknown error: ' + JSON.stringify(transaction, null, 2);
         }
-        transaction.transaction.signature = [];
-        const broadcast = await tronWrap.trx.sendRawTransaction(transaction.transaction);
+        const toBroadcast = pqKeyForSend
+          ? await tronWrap._signPq(transaction.transaction, pqKeyForSend)
+          : { ...transaction.transaction, signature: [] };
+        const broadcast = await tronWrap.trx.sendRawTransaction(toBroadcast);
         if (broadcast.code) {
           const err = { error: broadcast.code, message: broadcast.code };
           if (broadcast.message) {
