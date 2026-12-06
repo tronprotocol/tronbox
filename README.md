@@ -103,6 +103,27 @@ tronbox(development)>
 
 For details, see [Interact with a Contract](https://tronbox.io/docs/guides/interact-with-contracts).
 
+### Post-quantum accounts (TIP-899)
+
+A TRON network can sign with a post-quantum key instead of `privateKey` or `mnemonic`. Set `pqKey` on the network in `tronbox-config.js`:
+
+```js
+nile: {
+  pqKey: {
+    scheme: 'FN_DSA_512', // or 'ML_DSA_44' (experimental)
+    key: process.env.PQ_KEY_NILE // hex: the bare secret key, or the bytes wallet-cli `backup` writes
+  },
+  fullHost: 'https://nile.trongrid.io',
+  network_id: '3'
+}
+```
+
+`migrate`, `deploy` and contract calls then sign with that key: the signature goes in the transaction's `pq_auth_sig` field and the account is the address derived from the PQ public key. Before the first signature, TronBox checks that the network enables the scheme (`getAllowFnDsa512` / `getAllowMlDsa44`) and stops otherwise.
+
+Only TronBox's own contract abstractions sign with the PQ key: deploys in migrations and calls on contracts from `artifacts.require`. With `pqKey` set, the global `tronWeb` has no private key, so `tronWeb.contract().method().send()`, `tronWeb.trx.sendTransaction` or `signMessageV2` in your own scripts will not sign.
+
+[TIP-899](https://github.com/tronprotocol/tips/issues/899) is a Draft and live only on Nile, which enables `FN_DSA_512`. `ML_DSA_44` is experimental: no public network enables it yet, and it is tested only against `@noble/post-quantum`, without a java-tron fixture. A post-quantum key cannot be used on `tronbox node`, in EVM networks, or to sign messages.
+
 ## Integrity Check
 
 Use the following GPG public key to verify package signatures:
