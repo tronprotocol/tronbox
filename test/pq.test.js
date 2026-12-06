@@ -83,6 +83,15 @@ describe('post-quantum signing (TIP-899)', () => {
     });
   }
 
+  it('keeps only Falcon signatures the node accepts: 617-667 bytes with the compressed header', () => {
+    const sig = (length, header = 0x39) => Uint8Array.from({ length }, (_, i) => (i === 0 ? header : 0));
+    expect(pq.fitsFalconWire(sig(616))).to.equal(false);
+    expect(pq.fitsFalconWire(sig(617))).to.equal(true);
+    expect(pq.fitsFalconWire(sig(667))).to.equal(true);
+    expect(pq.fitsFalconWire(sig(668))).to.equal(false);
+    expect(pq.fitsFalconWire(sig(640, 0x29))).to.equal(false);
+  });
+
   it('refuses to sign when the txID does not match raw_data_hex', () => {
     const key = pq.parsePqKey({ scheme: 'FN_DSA_512', key: tron.privateKeyHex });
     const tx = { ...unsignedTransfer(key.address), txID: '00'.repeat(32) };

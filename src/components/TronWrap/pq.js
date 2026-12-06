@@ -100,6 +100,13 @@ function addressOf(publicKey) {
   return TronWeb.address.fromHex('41' + hash.slice(24));
 }
 
+// What a node accepts: the compressed header and a length inside the scheme's band. noble can emit
+// signatures outside the band, so the signer re-signs until one fits.
+function fitsFalconWire(sig) {
+  const { signatureMinLength, signatureMaxLength } = SCHEMES.FN_DSA_512;
+  return sig.length >= signatureMinLength && sig.length <= signatureMaxLength && sig[0] === FALCON_SIG_HEADER;
+}
+
 function signDigest(key, digest) {
   const { falcon512, ml_dsa44 } = lib();
   if (key.scheme === 'ML_DSA_44') return ml_dsa44.sign(digest, key.secretKey);
@@ -107,12 +114,12 @@ function signDigest(key, digest) {
   try {
     for (let i = 0; i < FALCON_SIGN_ATTEMPTS; i++) {
       const sig = falcon512.sign(digest, sk);
-      if (sig.length <= SCHEMES.FN_DSA_512.signatureMaxLength && sig[0] === FALCON_SIG_HEADER) return sig;
+      if (fitsFalconWire(sig)) return sig;
     }
   } finally {
     sk.fill(0);
   }
-  throw new Error(`No Falcon-512 signature within 667 bytes after ${FALCON_SIGN_ATTEMPTS} attempts.`);
+  throw new Error(`No Falcon-512 signature of 617-667 bytes after ${FALCON_SIGN_ATTEMPTS} attempts.`);
 }
 
 function verifyDigest(scheme, publicKey, digest, signature) {
@@ -170,4 +177,12 @@ async function assertSchemeEnabled(tronWeb, scheme) {
   }
 }
 
-module.exports = { SCHEMES, parsePqKey, addressOf, signTransaction, assertSchemeEnabled, verifyDigest };
+module.exports = {
+  SCHEMES,
+  parsePqKey,
+  addressOf,
+  signTransaction,
+  assertSchemeEnabled,
+  verifyDigest,
+  fitsFalconWire
+};
